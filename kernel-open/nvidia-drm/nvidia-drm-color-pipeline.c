@@ -289,7 +289,7 @@ failed:
 static int plane_update_state_from_colorops(struct drm_plane *plane,
                                             struct drm_plane_state *plane_state)
 {
-    struct drm_atomic_state *state = plane_state->state;
+    nv_drm_atomic_state_base_t *state = plane_state->state;
     struct nv_drm_plane_state *nv_plane_state = to_nv_drm_plane_state(plane_state);
     struct nv_drm_colorop *nv_colorop;
     struct nv_drm_color_pipeline *pipeline;
@@ -612,10 +612,20 @@ int nv_drm_plane_process_color_mgmt_state(struct drm_plane *plane,
         drm_property_blob_put(nv_plane_state->tmo_lut);
         nv_plane_state->tmo_lut = NULL;
         nv_plane_state->tmo_changed = true;
+        nv_plane_state->tmo_sat_corr_enable = NV_DRM_TMO_SAT_CORR_ENABLE_DEFAULT;
     }
 
     /* If color pipeline is active, translate colorop state to nv_plane_state */
     if (plane_state->color_pipeline && plane_state->state->plane_color_pipeline) {
+        /*
+         * SAT_CORR has no colorop equivalent today. Force vendor SAT_CORR state
+         * to default so stale vendor state cannot leak into upstream mode.
+         */
+        if (nv_plane_state->tmo_sat_corr_enable != NV_DRM_TMO_SAT_CORR_ENABLE_DEFAULT) {
+            nv_plane_state->tmo_sat_corr_enable = NV_DRM_TMO_SAT_CORR_ENABLE_DEFAULT;
+            nv_plane_state->tmo_changed = true;
+        }
+
         /*
          * To prevent NVKMS from implicitly configuring CSC matrices in ways the
          * client may not expect, force all CTMs to default to the identity if

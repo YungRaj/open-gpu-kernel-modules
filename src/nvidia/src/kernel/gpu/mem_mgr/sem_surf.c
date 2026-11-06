@@ -1702,9 +1702,10 @@ semsurfCtrlCmdRegisterWaiter_IMPL
         }
         else
         {
-            rmStatus = osUserHandleToKernelPtr(pCallContext->pClient->hClient,
-                                               (NvP64)pParams->notificationHandle,
-                                               &notificationHandle);
+            rmStatus = osGetAndRefEventFromUserHandle(
+                pCallContext->pClient->hClient,
+                (NvP64)pParams->notificationHandle,
+                &notificationHandle);
         }
     }
 
@@ -1726,6 +1727,11 @@ semsurfCtrlCmdRegisterWaiter_IMPL
                                  pParams->newValue,
                                  notificationHandle,
                                  bKernel);
+
+    if (rmStatus != NV_OK && !bKernel && notificationHandle != 0)
+    {
+        osDereferenceObjectCount(NvP64_VALUE(notificationHandle));
+    }
 
     return rmStatus;
 }
@@ -1855,9 +1861,9 @@ semsurfCtrlCmdUnregisterWaiter_IMPL
         }
         else
         {
-            rmStatus = osUserHandleToKernelPtr(pCallContext->pClient->hClient,
-                                               (NvP64)pParams->notificationHandle,
-                                               &notificationHandle);
+            rmStatus = osGetAndRefEventFromUserHandle(pCallContext->pClient->hClient,
+                                                      (NvP64)pParams->notificationHandle,
+                                                      &notificationHandle);
         }
     }
 
@@ -1876,6 +1882,11 @@ semsurfCtrlCmdUnregisterWaiter_IMPL
                                  pParams->waitValue,
                                  notificationHandle,
                                  bKernel);
+
+    if (!bKernel && notificationHandle != 0)
+    {
+        osDereferenceObjectCount(NvP64_VALUE(notificationHandle));
+    }
 
     return rmStatus;
 }

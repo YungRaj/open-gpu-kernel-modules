@@ -304,8 +304,10 @@ static NV_STATUS map_user_pages(NvU64 user_va, NvU64 size, void **addr, struct p
     }
 
     *addr = vmap(*pages, num_pages, VM_MAP, PAGE_KERNEL);
-    if (*addr == NULL)
+    if (*addr == NULL) {
+        status = NV_ERR_NO_MEMORY;
         goto fail;
+    }
 
     return NV_OK;
 
@@ -1108,7 +1110,7 @@ static void on_replay_complete(void *ptr)
 
 }
 
-static UvmEventMigrationCause g_make_resident_to_tools_migration_cause[UVM_MAKE_RESIDENT_CAUSE_MAX] = {
+static UvmEventMigrationCause g_make_resident_to_tools_migration_cause[] = {
     [UVM_MAKE_RESIDENT_CAUSE_REPLAYABLE_FAULT]     = UvmEventMigrationCauseCoherence,
     [UVM_MAKE_RESIDENT_CAUSE_NON_REPLAYABLE_FAULT] = UvmEventMigrationCauseCoherence,
     [UVM_MAKE_RESIDENT_CAUSE_ACCESS_COUNTER]       = UvmEventMigrationCauseAccessCounters,
@@ -1136,7 +1138,8 @@ static void uvm_tools_record_migration_cpu_to_cpu(uvm_va_space_t *va_space, uvm_
         info->migratedBytes = event_data->migration.bytes;
         info->beginTimeStamp = event_data->migration.cpu_start_timestamp;
         info->endTimeStamp = NV_GETTIME();
-        info->migrationCause = event_data->migration.cause;
+        BUILD_BUG_ON(ARRAY_SIZE(g_make_resident_to_tools_migration_cause) != UVM_MAKE_RESIDENT_CAUSE_MAX);
+        info->migrationCause = g_make_resident_to_tools_migration_cause[event_data->migration.cause];
         info->rangeGroupId = UVM_RANGE_GROUP_ID_NONE;
 
         uvm_tools_record_event(va_space, &entry);
@@ -1156,7 +1159,8 @@ static void uvm_tools_record_migration_cpu_to_cpu(uvm_va_space_t *va_space, uvm_
         info->migratedBytes = event_data->migration.bytes;
         info->beginTimeStamp = event_data->migration.cpu_start_timestamp;
         info->endTimeStamp = NV_GETTIME();
-        info->migrationCause = event_data->migration.cause;
+        BUILD_BUG_ON(ARRAY_SIZE(g_make_resident_to_tools_migration_cause) != UVM_MAKE_RESIDENT_CAUSE_MAX);
+        info->migrationCause = g_make_resident_to_tools_migration_cause[event_data->migration.cause];
         info->rangeGroupId = UVM_RANGE_GROUP_ID_NONE;
 
         uvm_tools_record_event_v2(va_space, &entry);
@@ -1200,6 +1204,7 @@ static void uvm_tools_record_migration(uvm_va_space_t *va_space,
                 mig->address = event_data->migration.address;
                 mig->bytes = event_data->migration.bytes;
                 mig->end_timestamp_gpu_addr = uvm_push_timestamp(event_data->migration.push);
+                BUILD_BUG_ON(ARRAY_SIZE(g_make_resident_to_tools_migration_cause) != UVM_MAKE_RESIDENT_CAUSE_MAX);
                 mig->cause = g_make_resident_to_tools_migration_cause[event_data->migration.cause];
 
                 list_add_tail(&mig->events_node, &block_mig->events);
@@ -2497,6 +2502,13 @@ static NV_STATUS tools_access_process_memory(uvm_va_space_t *va_space,
 
         // Make sure a CPU resident page has an up to date struct page pointer.
         if (uvm_va_block_is_hmm(block)) {
+            // Verify the target address is writable. This isn't needed for
+            // managed ranges since those are always RW. If the target is a
+            // CoW mapping that will be broken below in the residency update.
+            if (is_write && !(block_context->hmm.vma->vm_flags & VM_WRITE)) {
+                status = NV_ERR_INSUFFICIENT_PERMISSIONS;
+                goto unlock_and_exit;
+            }
             status = uvm_hmm_va_block_update_residency_info_unlocked(block, mm, UVM_PAGE_ALIGN_DOWN(target_va_start), true);
             if (status != NV_OK)
                 goto unlock_and_exit;

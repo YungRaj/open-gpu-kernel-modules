@@ -212,6 +212,17 @@ osCreateMemdescFromPages
         bUnprotected = NV_TRUE;
     }
 
+    if (FLD_TEST_DRF(OS02, _FLAGS, _ALLOC_USER_READ_ONLY, _YES, flags))
+    {
+        memdescFlags |= MEMDESC_FLAGS_USER_READ_ONLY;
+        memdescFlags |= MEMDESC_FLAGS_DEVICE_READ_ONLY;
+    }
+
+    if (FLD_TEST_DRF(OS02, _FLAGS, _ALLOC_DEVICE_READ_ONLY, _YES, flags))
+    {
+        memdescFlags |= MEMDESC_FLAGS_DEVICE_READ_ONLY;
+    }
+
     rmStatus = memdescCreate(ppMemDesc, pGpu, size, 0,
                              NV_MEMORY_NONCONTIGUOUS, ADDR_SYSMEM,
                              cacheType, memdescFlags);
@@ -607,7 +618,7 @@ cleanup:
     // All is well - wire up the cleanup callback now
     memdescSetMemData(pMemDesc, memdescGetMemData(pMemDesc),
         osDestroyOsDescriptorFromIoMemory);
-
+    os_free_mem((NvU64 *)(NvUPtr)pDescriptor);
     return NV_OK;
 }
 
@@ -704,11 +715,11 @@ osCreateOsDescriptorFromPhysAddr
 
     if (IS_DISCONTIG_AND_DYNGRAN_ENABLED(pMemDesc))
     {
-        NV_ASSERT_OK_OR_RETURN(memdescSetAllocSizeFields(pMemDesc, size, os_page_size));
+        NV_ASSERT_OK_OR_GOTO(rmStatus, memdescSetAllocSizeFields(pMemDesc, size, os_page_size), cleanup_pages);
     }
     else
     {
-        NV_ASSERT_OK_OR_RETURN(memdescSetAllocSizeFields(pMemDesc, size, NV_RM_PAGE_SIZE));
+        NV_ASSERT_OK_OR_GOTO(rmStatus, memdescSetAllocSizeFields(pMemDesc, size, NV_RM_PAGE_SIZE), cleanup_pages);
     }
 
     // If IOMMU skip flag wasn't set earlier, create IOVA mapping.

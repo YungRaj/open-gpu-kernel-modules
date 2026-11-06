@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: Copyright (c) 2018-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-FileCopyrightText: Copyright (c) 2018-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  *
  * Permission is hereby granted, free of charge, to any person obtaining a
@@ -72,6 +72,20 @@ osdescConstruct_IMPL
     limit = pUserParams->limit;
 
     //
+    // Keep OS descriptor imports consistent with the legacy NVOS02 path:
+    // CPU read-only backing memory must also be read-only to the GPU.
+    //
+    if (FLD_TEST_DRF(OS32, _ATTR2, _PROTECTION_USER, _READ_ONLY,
+                     pUserParams->attr2) ||
+        (pUserParams->flags & NVOS32_ALLOC_FLAGS_USER_READ_ONLY))
+    {
+        pUserParams->attr2 =
+            FLD_SET_DRF(OS32, _ATTR2, _PROTECTION_DEVICE, _READ_ONLY,
+                        pUserParams->attr2);
+        pUserParams->flags |= NVOS32_ALLOC_FLAGS_DEVICE_READ_ONLY;
+    }
+
+    //
     // Bug 860684: osCreateMemFromOsDescriptor expects OS02 flags
     // from the old NvRmAllocMemory64() interface so we need to
     // translate the OS32_ATTR flags to OS02 flags.
@@ -89,6 +103,16 @@ osdescConstruct_IMPL
         {
             return NV_ERR_NOT_SUPPORTED;
         }
+    }
+
+    //
+    // OS_PAGE_ARRAY must come from the Unix escape layer after user pages are
+    // pinned and the descriptor pointer has been replaced with a kernel pointer.
+    //
+    if ((pUserParams->descriptorType == NVOS32_DESCRIPTOR_TYPE_OS_PAGE_ARRAY) &&
+        (pCallContext->secInfo.paramLocation != PARAM_LOCATION_KERNEL))
+    {
+        return NV_ERR_NOT_SUPPORTED;
     }
 
     if (pUserParams->descriptorType == NVOS32_DESCRIPTOR_TYPE_OS_IO_MEMORY)
@@ -128,10 +152,30 @@ osdescConstruct_IMPL
                                     pUserParams->descriptorType,
                                     pRmAllocParams->pSecInfo->privLevel));
 
+    if ((pUserParams->descriptorType == NVOS32_DESCRIPTOR_TYPE_OS_PAGE_ARRAY) ||
+        (pUserParams->descriptorType == NVOS32_DESCRIPTOR_TYPE_OS_IO_MEMORY))
+    {
+        // The memdesc cleanup path now owns this import backing.
+        pUserParams->descriptor = NvP64_NULL;
+    }
+
     if (!memdescGetContiguity(pMemDesc, AT_PA))
     {
         os02Flags = FLD_SET_DRF(OS02, _FLAGS, _PHYSICALITY, _NONCONTIGUOUS, os02Flags);
         pUserParams->attr = FLD_SET_DRF(OS32, _ATTR, _PHYSICALITY, _NONCONTIGUOUS, pUserParams->attr);
+    }
+
+    //
+    // SKIP_IOMMU_MAPPING is honored when NV_VERIF_FEATURES is enabled (MODS builds)
+    // or when RM test-only code is enabled via registry key (rmtest)
+    //
+    if (FLD_TEST_DRF(OS32, _ATTR2, _SKIP_IOMMU_MAPPING, _YES, pUserParams->attr2))
+    {
+        OBJSYS *pSys = SYS_GET_INSTANCE();
+        if (pSys->getProperty(pSys, PDB_PROP_SYS_ENABLE_RM_TEST_ONLY_CODE))
+        {
+            memdescSetFlag(pMemDesc, MEMDESC_FLAGS_SKIP_IOMMU_MAPPING, NV_TRUE);
+        }
     }
 
     // Allow user space mapping support only for FILE_HANDLE type OS_DESCRIPTOR
@@ -178,7 +222,7 @@ osdescConstruct_IMPL
     // host, if we are in guest OS (where IS_VIRTUAL(pGpu) is true),
     // do an RPC to the host to do the hardware update.
     //
-    if (IS_VIRTUAL(pGpu))
+    if (memNeedRpcAlloc(pMemory))
     {
         NV_RM_RPC_ALLOC_MEMORY(pGpu,
                                 hClient,
@@ -191,6 +235,10 @@ osdescConstruct_IMPL
         NV_CHECK_OK_OR_GOTO(status, LEVEL_INFO, status, failure);
 
         pMemory->bRpcAlloc = NV_TRUE;
+    }
+
+    if (IS_VIRTUAL(pGpu))
+    {
         NV_ASSERT_OK_OR_GOTO(status, vgpuUpdateGuestSysmemPfnBitMap(pGpu, pMemDesc, NV_TRUE), failure);
     }
 
@@ -242,7 +290,8 @@ osdescConstruct_IMPL
 
 failure:
     memdescFree(pMemDesc);
-    memdescDestroy(pMemDesc);
+    if (!pMemory->bConstructed)
+        memdescDestroy(pMemDesc);
 
     return status;
 }
@@ -280,4 +329,3 @@ osdescCanCopy_IMPL
     // In case of MODS the caller is responsible for not freeing the memory.
     return (RMCFG_FEATURE_PLATFORM_UNIX || RMCFG_FEATURE_PLATFORM_MODS);
 }
-

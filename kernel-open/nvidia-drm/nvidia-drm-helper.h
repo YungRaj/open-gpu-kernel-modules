@@ -51,6 +51,29 @@
 #define NV_DRM_USE_EXTENDED_PROPERTIES (DRM_OBJECT_MAX_PROPERTY >= 64)
 
 #include <drm/drm_prime.h>
+#include <drm/drm_gem.h>
+#include <linux/mm.h>
+
+/*
+ * nv_drm_vma_fault_get_page_offset - compute GEM page offset from a vm_fault
+ *
+ * On Linux, vmf->pgoff carries the file-level page index set by the VM.
+ * On FreeBSD, linux_cdev_pager_populate() sets vmf->pgoff = 0 and instead
+ * passes the page index (pidx) via vmf->virtual_address as IDX_TO_OFF(pidx).
+ * Convert back with OFF_TO_IDX and subtract the GEM vma_node start to get
+ * the page offset within the GEM object.
+ */
+static inline unsigned long
+nv_drm_vma_fault_get_page_offset(struct vm_fault *vmf,
+                                 struct drm_gem_object *gem)
+{
+#if defined(NV_LINUX)
+    unsigned long offset = vmf->pgoff;
+#else
+    unsigned long offset = OFF_TO_IDX((uintptr_t)vmf->virtual_address);
+#endif
+    return offset - drm_vma_node_start(&gem->vma_node);
+}
 
 static inline struct sg_table*
 nv_drm_prime_pages_to_sg(struct drm_device *dev,
@@ -134,6 +157,92 @@ nv_drm_prime_pages_to_sg(struct drm_device *dev,
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_atomic_helper.h>
+
+/*
+ * Linux commit 5164f7e7ff8e ("drm: Rename struct drm_atomic_state to
+ * drm_atomic_commit"), expected in Linux v7.2, renamed the top-level atomic
+ * commit object and its lifetime helpers.
+ */
+#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+typedef struct drm_atomic_commit nv_drm_atomic_state_base_t;
+#else
+typedef struct drm_atomic_state nv_drm_atomic_state_base_t;
+#endif
+
+/*
+ * Linux commits 29b77ad7b9ca ("drm/atomic: Pass the full state to CRTC
+ * atomic_check") and 7c11b99a8e58 ("drm/atomic: Pass the full state to
+ * planes atomic_check") changed the CRTC and plane helper atomic_check
+ * callbacks from per-object state arguments to the full atomic transaction
+ * state. The existing conftests detect those full-state callback signatures
+ * when the argument type is still struct drm_atomic_state.
+ *
+ * Linux commit 5164f7e7ff8e ("drm: Rename struct drm_atomic_state to
+ * drm_atomic_commit"), expected in Linux v7.2, renamed that full transaction
+ * type. In those kernels, the callbacks still use the full atomic transaction
+ * state ABI, but the argument type is struct drm_atomic_commit. Either
+ * conftest means the helper callbacks take the full atomic transaction state.
+ */
+#if defined(NV_DRM_CRTC_ATOMIC_CHECK_HAS_ATOMIC_STATE_ARG) || \
+    defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+#define NV_DRM_CRTC_ATOMIC_CHECK_HAS_FULL_STATE_ARG
+#endif
+
+#if defined(NV_DRM_PLANE_ATOMIC_CHECK_HAS_ATOMIC_STATE_ARG) || \
+    defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+#define NV_DRM_PLANE_ATOMIC_CHECK_HAS_FULL_STATE_ARG
+#endif
+
+static inline nv_drm_atomic_state_base_t *
+nv_drm_atomic_state_base_alloc(struct drm_device *dev)
+{
+#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+    return drm_atomic_commit_alloc(dev);
+#else
+    return drm_atomic_state_alloc(dev);
+#endif
+}
+
+static inline int
+nv_drm_atomic_state_base_init(struct drm_device *dev,
+                         nv_drm_atomic_state_base_t *state)
+{
+#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+    return drm_atomic_commit_init(dev, state);
+#else
+    return drm_atomic_state_init(dev, state);
+#endif
+}
+
+static inline void
+nv_drm_atomic_state_base_put(nv_drm_atomic_state_base_t *state)
+{
+#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+    drm_atomic_commit_put(state);
+#else
+    drm_atomic_state_put(state);
+#endif
+}
+
+static inline void
+nv_drm_atomic_state_base_default_clear(nv_drm_atomic_state_base_t *state)
+{
+#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+    drm_atomic_commit_default_clear(state);
+#else
+    drm_atomic_state_default_clear(state);
+#endif
+}
+
+static inline void
+nv_drm_atomic_state_base_default_release(nv_drm_atomic_state_base_t *state)
+{
+#if defined(NV_DRM_ATOMIC_COMMIT_STRUCT_PRESENT)
+    drm_atomic_commit_default_release(state);
+#else
+    drm_atomic_state_default_release(state);
+#endif
+}
 
 int nv_drm_atomic_helper_disable_all(struct drm_device *dev,
                                      struct drm_modeset_acquire_ctx *ctx);
@@ -358,6 +467,33 @@ int nv_drm_atomic_replace_property_blob_from_id(struct drm_device *dev,
                                                 uint64_t blob_id,
                                                 ssize_t expected_size,
                                                 NvBool *replaced);
+
+/**
+ * nv_drm_atomic_replace_property_blob_from_id_size_range - Look up and replace a property blob (size range)
+ * @dev: DRM device
+ * @blob: Pointer to blob pointer to replace
+ * @blob_id: Blob ID to lookup (0 = NULL)
+ * @min_size: Minimum allowed blob size (inclusive)
+ * @max_size: Maximum allowed blob size (inclusive)
+ *
+ * Returns: 0 on success, -EINVAL if blob not found or length outside [min_size, max_size]
+ */
+int nv_drm_atomic_replace_property_blob_from_id_size_range(struct drm_device *dev,
+                                                           struct drm_property_blob **blob,
+                                                           uint64_t blob_id,
+                                                           ssize_t min_size,
+                                                           ssize_t max_size);
+
+
+/**
+ * nv_drm_blobs_equal - Compare two blobs
+ * @old_blob: Old blob
+ * @new_blob: New blob
+ *
+ * Returns: NV_TRUE if equal, NV_FALSE otherwise
+ */
+NvBool nv_drm_blobs_equal(const struct drm_property_blob *old_blob,
+                          const struct drm_property_blob *new_blob);
 
 /*
  * S31.32 sign-magnitude fixed-point constant for 1.0
