@@ -6257,6 +6257,16 @@ gpuIsTdispFeatureEnabled_IMPL(OBJGPU *pGpu)
 }
 
 /*!
+ * @brief Check whether GSP-RM received a terminal TDI ERROR notification.
+ */
+NvBool
+gpuIsTdiErrorReceived_IMPL(OBJGPU *pGpu)
+{
+    PORT_UNREFERENCED_VARIABLE(pGpu);
+    return NV_FALSE;
+}
+
+/*!
  *@brief Check if CC feature is enabled
  */
 NvBool
